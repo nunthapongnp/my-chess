@@ -78,12 +78,17 @@ export class StockfishEngine {
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
-      const primary = supportsWasm() ? '/engine/stockfish.wasm.js' : '/engine/stockfish.js';
+      const base = import.meta.env.BASE_URL.endsWith('/')
+        ? import.meta.env.BASE_URL
+        : `${import.meta.env.BASE_URL}/`;
+      const primary = supportsWasm()
+        ? `${base}engine/stockfish.wasm.js`
+        : `${base}engine/stockfish.js`;
       try {
         this.worker = await this.spawnWorker(primary);
       } catch {
         // Fallback to pure JS Stockfish build if WASM fails to instantiate
-        this.worker = await this.spawnWorker('/engine/stockfish.js');
+        this.worker = await this.spawnWorker(`${base}engine/stockfish.js`);
       }
       await this.waitReady();
     })();
