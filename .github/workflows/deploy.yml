@@ -25,7 +25,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install dependencies
         run: |
@@ -38,9 +38,9 @@ jobs:
       - name: Ensure Stockfish worker assets exist
         run: |
           mkdir -p public/engine
-          cp -u node_modules/stockfish.js/stockfish.js public/engine/
-          cp -u node_modules/stockfish.js/stockfish.wasm.js public/engine/
-          cp -u node_modules/stockfish.js/stockfish.wasm public/engine/
+          cp -f node_modules/stockfish.js/stockfish.js public/engine/
+          cp -f node_modules/stockfish.js/stockfish.wasm.js public/engine/
+          cp -f node_modules/stockfish.js/stockfish.wasm public/engine/
 
       - name: Typecheck and run unit tests
         run: |
