@@ -1,0 +1,6 @@
+{
+  "name": "My Chess",
+  "description": "100% client-side chess web application to play against Stockfish, analyze games with move classifications and evaluation graphs, import from Chess.com/Lichess, and manage local game history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
