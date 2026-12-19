@@ -341,3 +341,30 @@ export function formatClockTime(totalSeconds: number): string {
   const secs = Math.floor(clamped % 60);
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
+
+/**
+ * Triggers a client-side .pgn file download for the active session game.
+ */
+export function downloadPgnFile(game: {
+  whitePlayer: string;
+  blackPlayer: string;
+  date: string;
+  pgn: string;
+}): void {
+  const safeWhite = game.whitePlayer.replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const safeBlack = game.blackPlayer.replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const filename = `${safeWhite}_vs_${safeBlack}_${game.date}.pgn`;
+
+  const blob = new Blob([game.pgn], {
+    type: 'application/x-chess-pgn;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+

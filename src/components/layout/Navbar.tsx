@@ -1,7 +1,7 @@
 import React from 'react';
 import { Upload } from 'lucide-react';
 
-export type ActiveRoute = 'play' | 'analyze' | 'history';
+export type ActiveRoute = 'play' | 'analyze';
 
 interface NavbarProps {
   activeRoute: ActiveRoute;
@@ -12,7 +12,6 @@ interface NavbarProps {
 const NAV_ITEMS: { id: ActiveRoute; label: string }[] = [
   { id: 'play', label: 'Play' },
   { id: 'analyze', label: 'Analyze' },
-  { id: 'history', label: 'History' },
 ];
 
 export const Navbar: React.FC<NavbarProps> = ({

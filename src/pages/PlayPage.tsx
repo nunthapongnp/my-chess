@@ -3,6 +3,7 @@ import { Chess, type Square } from 'chess.js';
 import {
   BarChart2,
   Flag,
+  Lightbulb,
   Play,
   RotateCcw,
   RotateCw,
@@ -11,6 +12,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type {
+  EngineEval,
   GameOverInfo,
   GameResult,
   ParsedPly,
@@ -22,8 +24,7 @@ import { ChessBoardWrapper } from '../components/board/ChessBoardWrapper';
 import { PlayerBar } from '../components/board/PlayerBar';
 import { MoveList } from '../components/analysis/MoveList';
 import { sharedStockfish } from '../services/stockfishEngine';
-import { getSettings, saveGame, saveSettings } from '../services/db';
-import { skillLevelToElo } from '../utils/classification';
+import { formatEval, skillLevelToElo } from '../utils/classification';
 import {
   buildGamePgn,
   computeMaterialBalance,
@@ -49,26 +50,31 @@ const TIME_CONTROLS: TimeControlOption[] = [
 
 interface PlayPageProps {
   onAnalyzeGame: (game: SavedGame) => void;
-  onGameSaved: () => void;
 }
 
-export const PlayPage: React.FC<PlayPageProps> = ({
-  onAnalyzeGame,
-  onGameSaved,
-}) => {
-  const initialSettings = useMemo(() => getSettings(), []);
+function uciToSanForFen(fen: string, uci: string): string {
+  if (!uci || uci.length < 4) return '';
+  try {
+    const c = new Chess();
+    c.load(fen);
+    const m = c.move({
+      from: uci.slice(0, 2) as Square,
+      to: uci.slice(2, 4) as Square,
+      promotion: (uci[4] as 'q' | 'r' | 'b' | 'n') || undefined,
+    });
+    return m?.san ?? uci;
+  } catch {
+    return uci;
+  }
+}
 
-  // Setup state
-  const [sideChoice, setSideChoice] = useState<PlayerSideChoice>(
-    initialSettings.defaultSide
-  );
-  const [skillLevel, setSkillLevel] = useState<number>(
-    initialSettings.defaultSkillLevel
-  );
-  const [timeControlId, setTimeControlId] = useState<string>(
-    initialSettings.defaultTimeControlId
-  );
-  const [soundOn, setSoundOn] = useState<boolean>(initialSettings.soundEnabled);
+export const PlayPage: React.FC<PlayPageProps> = ({ onAnalyzeGame }) => {
+  // Fresh session setup defaults (no localStorage/IndexedDB persistence)
+  const [sideChoice, setSideChoice] = useState<PlayerSideChoice>('white');
+  const [skillLevel, setSkillLevel] = useState<number>(6);
+  const [timeControlId, setTimeControlId] = useState<string>('10+0');
+  const [soundOn, setSoundOn] = useState<boolean>(true);
+  const [showLiveHints, setShowLiveHints] = useState<boolean>(false);
 
   // Active game state
   const chessRef = useRef<Chess>(new Chess());
@@ -81,6 +87,8 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     null
   );
   const [botThinking, setBotThinking] = useState<boolean>(false);
+  const [hintEval, setHintEval] = useState<EngineEval | null>(null);
+  const [hintThinking, setHintThinking] = useState<boolean>(false);
   const [gameOverInfo, setGameOverInfo] = useState<GameOverInfo | null>(null);
   const [savedEndedGame, setSavedEndedGame] = useState<SavedGame | null>(null);
 
@@ -181,15 +189,11 @@ export const PlayPage: React.FC<PlayPageProps> = ({
         skillLevel: activeSkill,
       };
 
+      setHintEval(null);
+      setHintThinking(false);
       setSavedEndedGame(record);
-      try {
-        await saveGame(record);
-        onGameSaved();
-      } catch {
-        // IndexedDB failed; user can still analyze directly from memory
-      }
     },
-    [onGameSaved]
+    []
   );
 
   const checkBoardGameOver = useCallback(
@@ -325,13 +329,6 @@ export const PlayPage: React.FC<PlayPageProps> = ({
         TIME_CONTROLS.find((t) => t.id === chosenTcId) ?? TIME_CONTROLS[0];
       activeTimeControlRef.current = tc;
 
-      saveSettings({
-        defaultSide: chosenSide,
-        defaultSkillLevel: chosenSkill,
-        defaultTimeControlId: chosenTcId,
-        soundEnabled: soundOn,
-      });
-
       const fresh = new Chess();
       chessRef.current = fresh;
       setPlayerColor(resolvedColor);
@@ -353,6 +350,8 @@ export const PlayPage: React.FC<PlayPageProps> = ({
       setGameOverInfo(null);
       setSavedEndedGame(null);
       setBotThinking(false);
+      setHintEval(null);
+      setHintThinking(false);
 
       if (tc.initialSeconds > 0) {
         setWhiteClock(tc.initialSeconds);
@@ -369,7 +368,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
         void triggerBotTurn('b', chosenSkill);
       }
     },
-    [sideChoice, skillLevel, timeControlId, soundOn, triggerBotTurn]
+    [sideChoice, skillLevel, timeControlId, triggerBotTurn]
   );
 
   // Support ?autostart=1 for instant start
@@ -431,6 +430,11 @@ export const PlayPage: React.FC<PlayPageProps> = ({
         return false;
       }
       if (!moveObj) return false;
+
+      // Immediately clear and halt any active hint search before bot thinks
+      sharedStockfish.stop();
+      setHintEval(null);
+      setHintThinking(false);
 
       // Apply increment to player clock
       const inc = activeTimeControlRef.current.incrementSeconds;
@@ -513,6 +517,8 @@ export const PlayPage: React.FC<PlayPageProps> = ({
   const handleReturnToSetup = useCallback(() => {
     sharedStockfish.stop();
     setBotThinking(false);
+    setHintEval(null);
+    setHintThinking(false);
     setPhase('setup');
     setGameOverInfo(null);
   }, []);
@@ -521,13 +527,96 @@ export const PlayPage: React.FC<PlayPageProps> = ({
     setSoundOn((prev) => {
       const next = !prev;
       setSoundEnabled(next);
-      saveSettings({ soundEnabled: next });
       return next;
     });
   }, []);
 
+  const toggleLiveHints = useCallback(() => {
+    setShowLiveHints((prev) => {
+      const next = !prev;
+      if (!next) {
+        if (!botThinking) {
+          sharedStockfish.stop();
+        }
+        setHintEval(null);
+        setHintThinking(false);
+      }
+      return next;
+    });
+  }, [botThinking]);
+
   const material = useMemo(() => computeMaterialBalance(fen), [fen]);
   const turn = useMemo(() => (fen.split(' ')[1] === 'b' ? 'b' : 'w'), [fen]);
+
+  // Live visual best-move hint computation on the player's turn
+  useEffect(() => {
+    if (
+      !showLiveHints ||
+      phase !== 'playing' ||
+      botThinking ||
+      turn !== playerColor
+    ) {
+      setHintEval(null);
+      setHintThinking(false);
+      return;
+    }
+
+    let cancelled = false;
+    setHintThinking(true);
+    setHintEval(null);
+
+    const targetFen = fen;
+    const timer = window.setTimeout(() => {
+      void sharedStockfish
+        .analyzePosition(
+          targetFen,
+          12,
+          (progressEv) => {
+            if (!cancelled && chessRef.current.fen() === targetFen) {
+              setHintEval(progressEv);
+            }
+          },
+          1000
+        )
+        .then((finalEv) => {
+          if (!cancelled && chessRef.current.fen() === targetFen) {
+            if (finalEv) setHintEval(finalEv);
+            setHintThinking(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setHintThinking(false);
+        });
+    }, 100);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [showLiveHints, phase, botThinking, turn, playerColor, fen]);
+
+  const hintArrow = useMemo(() => {
+    if (
+      !showLiveHints ||
+      phase !== 'playing' ||
+      botThinking ||
+      turn !== playerColor ||
+      !hintEval?.bestMoveUci ||
+      hintEval.bestMoveUci.length < 4
+    ) {
+      return null;
+    }
+    return {
+      from: hintEval.bestMoveUci.slice(0, 2),
+      to: hintEval.bestMoveUci.slice(2, 4),
+      color: 'rgba(52, 211, 153, 0.88)',
+    };
+  }, [showLiveHints, phase, botThinking, turn, playerColor, hintEval]);
+
+  const hintMoveSan = useMemo(() => {
+    if (!hintArrow || !hintEval?.bestMoveUci) return '';
+    return uciToSanForFen(fen, hintEval.bestMoveUci);
+  }, [hintArrow, hintEval, fen]);
   const topColor: 'w' | 'b' = orientation === 'w' ? 'b' : 'w';
   const bottomColor: 'w' | 'b' = orientation;
 
@@ -572,6 +661,7 @@ export const PlayPage: React.FC<PlayPageProps> = ({
               interactive={phase === 'playing' && !botThinking}
               allowedColor={playerColor}
               lastMove={lastMove}
+              bestMoveArrow={hintArrow}
               onMove={handlePlayerMove}
             />
 
@@ -760,6 +850,38 @@ export const PlayPage: React.FC<PlayPageProps> = ({
                     ))}
                   </div>
                 </div>
+                {/* Live Visual Hints option */}
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <div>
+                    <span className="block text-xs font-medium text-[#D6D0C4]">
+                      Live Best-Move Hints
+                    </span>
+                    <span className="block text-[11px] text-[#8E887E]">
+                      Show Stockfish&apos;s suggested move arrow on your turn
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={showLiveHints}
+                    aria-label="Live Best-Move Hints"
+                    onClick={toggleLiveHints}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                      showLiveHints
+                        ? 'bg-[#C89B3C] border-[#C89B3C]'
+                        : 'bg-[#161512] border-white/15'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`inline-block h-4 w-4 rounded-full transition-transform ${
+                        showLiveHints
+                          ? 'translate-x-5 bg-[#161512]'
+                          : 'translate-x-1 bg-[#A8A298]'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
 
               <div className="mt-auto pt-4 border-t border-white/[0.08] flex flex-col gap-3">
@@ -807,19 +929,69 @@ export const PlayPage: React.FC<PlayPageProps> = ({
                     Stockfish Level {skillLevel} · {activeTimeControlRef.current.label}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  aria-label={soundOn ? 'Mute sound effects' : 'Enable sound effects'}
-                  onClick={toggleSound}
-                  className="p-2 rounded-md bg-[#181613] hover:bg-[#2B2824] text-[#D6D0C4] border border-white/[0.08] transition-colors"
-                >
-                  {soundOn ? (
-                    <Volume2 className="w-4 h-4" />
-                  ) : (
-                    <VolumeX className="w-4 h-4" />
-                  )}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-pressed={showLiveHints}
+                    aria-label={
+                      showLiveHints ? 'Disable live hints' : 'Enable live hints'
+                    }
+                    onClick={toggleLiveHints}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap ${
+                      showLiveHints
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                        : 'bg-[#181613] hover:bg-[#2B2824] text-[#A8A298] hover:text-[#F4F1EA] border-white/[0.08]'
+                    }`}
+                  >
+                    <Lightbulb className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Hints</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={
+                      soundOn ? 'Mute sound effects' : 'Enable sound effects'
+                    }
+                    onClick={toggleSound}
+                    className="p-2 rounded-md bg-[#181613] hover:bg-[#2B2824] text-[#D6D0C4] border border-white/[0.08] transition-colors"
+                  >
+                    {soundOn ? (
+                      <Volume2 className="w-4 h-4" />
+                    ) : (
+                      <VolumeX className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
               </div>
+
+              {/* Optional Live Hint Banner */}
+              {showLiveHints && phase === 'playing' && (
+                <div
+                  data-testid="live-hint-banner"
+                  className="flex items-center justify-between gap-2 rounded-md bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-xs"
+                >
+                  <span className="text-[#D6D0C4]">
+                    {botThinking || turn !== playerColor ? (
+                      'Waiting for Stockfish reply…'
+                    ) : hintMoveSan ? (
+                      <>
+                        Best move:{' '}
+                        <strong className="font-mono font-semibold text-emerald-300">
+                          {hintMoveSan}
+                        </strong>
+                      </>
+                    ) : hintThinking ? (
+                      'Finding best move…'
+                    ) : (
+                      'Hint ready on your turn'
+                    )}
+                  </span>
+                  {hintEval && !botThinking && turn === playerColor && (
+                    <span className="font-mono tabular-nums text-[11px] text-emerald-300/90 shrink-0">
+                      {formatEval(hintEval.evalScore, hintEval.mateIn)}
+                    </span>
+                  )}
+                </div>
+              )}
 
               {/* Move List */}
               <div className="flex-1 min-h-[260px] max-h-[360px] flex flex-col bg-[#181613] rounded-md border border-white/[0.06] p-2">

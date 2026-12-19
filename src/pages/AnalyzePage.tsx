@@ -28,11 +28,6 @@ import { EvalGraph } from '../components/analysis/EvalGraph';
 import { MoveList } from '../components/analysis/MoveList';
 import { sharedStockfish } from '../services/stockfishEngine';
 import {
-  downloadPgnFile,
-  SAMPLE_OPERA_GAME_PGN,
-  updateGameAnalysis,
-} from '../services/db';
-import {
   CLASSIFICATION_META,
   classifyMove,
   formatEval,
@@ -40,19 +35,21 @@ import {
 } from '../utils/classification';
 import {
   computeMaterialBalance,
+  downloadPgnFile,
   extractGameTimeline,
   STARTING_FEN,
 } from '../utils/pgnParser';
 import { playCaptureSound, playCheckSound, playMoveSound } from '../utils/sound';
 
-const FALLBACK_GAME: SavedGame = {
-  id: 'seed-opera-1858',
+const FRESH_SESSION_BOARD: SavedGame = {
+  id: 'fresh-analysis-board',
   source: 'pgn',
-  whitePlayer: 'Paul Morphy',
-  blackPlayer: 'Duke Karl / Count Isouard',
-  result: '1-0',
-  pgn: SAMPLE_OPERA_GAME_PGN,
-  date: '1858-11-02',
+  whitePlayer: 'White',
+  blackPlayer: 'Black',
+  result: '*',
+  pgn: '',
+  initialFen: STARTING_FEN,
+  date: new Date().toISOString().slice(0, 10),
 };
 
 interface AnalyzePageProps {
@@ -87,7 +84,7 @@ export const AnalyzePage: React.FC<AnalyzePageProps> = ({
   onAnalysisUpdated,
   onOpenImport,
 }) => {
-  const activeGame = game ?? FALLBACK_GAME;
+  const activeGame = game ?? FRESH_SESSION_BOARD;
 
   const timeline = useMemo(() => {
     try {
@@ -289,11 +286,6 @@ export const AnalyzePage: React.FC<AnalyzePageProps> = ({
       if (!cancelBatchRef.current && computed.length === plies.length) {
         setAnalyses(computed);
         onAnalysisUpdated(activeGame.id, computed);
-        try {
-          await updateGameAnalysis(activeGame.id, computed);
-        } catch {
-          // Non-saved sample or storage issue; keep in state
-        }
       }
     } finally {
       setIsBatchAnalyzing(false);
